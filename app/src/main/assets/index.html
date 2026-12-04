@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#14532d">
+<title>Campus Bin Alert</title>
+<style>
+/* Campus Bin Alert: a live map of every smart trash bin on campus.
+   ESP32 bins publish fill level over MQTT; this page listens and alerts. */
+:root{color-scheme:light dark;
+--bg:light-dark(#f4f6f3,#0f1511);--card:light-dark(#fff,#18211b);--ink:light-dark(#142018,#e7efe9);
+--mute:light-dark(#5b6b60,#9aab9f);--line:light-dark(#dfe5e0,#2a362e);--brand:#14532d;
+--ok:#16a34a;--warn:#f59e0b;--full:#dc2626;--off:#8a958d}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+button,input,select{font:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:10px 14px;min-height:44px}
+button.pri{background:var(--brand);color:#fff;border-color:var(--brand)}
+button.danger{color:var(--full)}
+button:focus-visible,input:focus-visible{outline:3px solid #22c55e;outline-offset:2px}
+input,select{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font-size:16px}
+label{display:block;font-size:14px;color:var(--mute);margin:12px 0 4px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+header{position:sticky;top:0;z-index:20;background:var(--brand);color:#fff;padding:10px max(4vw,12px);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header h1{font-size:19px;margin:0;flex:1}
+header button{background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.3);padding:8px 12px}
+header button.on{background:#fff;color:var(--brand)}
+.pill{font-size:13px;padding:4px 10px;border-radius:99px;background:rgba(0,0,0,.25);white-space:nowrap}
+.pill::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--off)}
+.pill.live::before{background:#4ade80}.pill.err::before{background:#f87171}
+
+#alerts{display:none;background:#fef2f2;color:#7f1d1d;border-bottom:2px solid var(--full);padding:10px max(4vw,12px)}
+#alerts.show{display:block}
+#alerts .row{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:4px 0}
+#alerts button{background:var(--full);color:#fff;border:0;padding:8px 14px}
+
+main{max-width:1240px;margin:0 auto;padding:12px max(3vw,10px) 40px;display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:960px){main{grid-template-columns:minmax(0,1fr) 340px;align-items:start}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+
+.maptools{display:flex;gap:8px;padding:8px;align-items:center;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.maptools .hint{font-size:14px;color:var(--mute);flex:1}
+.maptools button{padding:6px 12px;min-width:44px}
+#wrap{height:min(68vh,640px);overflow:auto;position:relative;background:var(--line);touch-action:pan-x pan-y}
+#stage{position:relative;transform-origin:0 0}
+#stage img{display:block;width:100%;height:auto;user-select:none;-webkit-user-drag:none}
+#stage.editing{cursor:crosshair}
+.mk{position:absolute;transform:translate(-50%,-100%);border:0;padding:0;background:none;min-height:0;display:flex;flex-direction:column;align-items:center}
+.mk .pin{width:34px;height:34px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:var(--c,var(--off));border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.4);display:grid;place-items:center}
+.mk .pin b{transform:rotate(45deg);color:#fff;font-size:11px}
+.mk .tag{margin-top:2px;font-size:12px;background:rgba(0,0,0,.72);color:#fff;padding:1px 6px;border-radius:6px;white-space:nowrap}
+.mk.full .pin{animation:pulse 1s infinite}
+.mk.hl .pin{outline:4px solid #facc15;outline-offset:3px}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(220,38,38,.7)}50%{box-shadow:0 0 0 14px rgba(220,38,38,0)}}
+
+aside h2{font-size:17px;margin:0;padding:12px 14px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between}
+aside h2 small{color:var(--mute);font-weight:400}
+.bin{padding:10px 14px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center}
+.bin .nm{font-weight:600}.bin .meta{font-size:13px;color:var(--mute)}
+.bar{grid-column:1/-1;height:8px;border-radius:99px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--c,var(--off));transition:width .4s}
+.bin button{padding:6px 12px;font-size:14px}
+.empty{padding:20px 14px;color:var(--mute);font-size:15px}
+
+dialog{border:0;border-radius:16px;padding:0;width:min(480px,94vw);background:var(--card);color:var(--ink);box-shadow:0 20px 60px rgba(0,0,0,.4)}
+dialog::backdrop{background:rgba(0,0,0,.5)}
+dialog form{padding:18px}
+dialog h3{margin:0 0 4px;font-size:19px}
+dialog .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:18px;flex-wrap:wrap}
+dialog p{font-size:14px;color:var(--mute);margin:6px 0}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;font-size:13px;overflow-x:auto;white-space:pre}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 16px;border-radius:10px;font-size:14px;z-index:99;opacity:0;transition:opacity .3s;pointer-events:none}
+.toast.show{opacity:1}
+</style>
+</head>
+<body>
+<header>
+  <h1>Campus Bin Alert</h1>
+  <span id="conn" class="pill">Offline</span>
+  <button id="btnEdit" type="button">Edit map</button>
+  <button id="btnSet" type="button">Settings</button>
+</header>
+<div id="alerts" role="alert"></div>
+
+<main>
+  <section class="card">
+    <div class="maptools">
+      <span class="hint" id="hint">Tap a pin for details. Full bins pulse red.</span>
+      <button type="button" id="zOut" aria-label="Zoom out">−</button>
+      <button type="button" id="zFit">Fit</button>
+      <button type="button" id="zIn" aria-label="Zoom in">+</button>
+    </div>
+    <div id="wrap"><div id="stage"><img id="map" alt="Campus map"><div id="pins"></div></div></div>
+  </section>
+
+  <aside class="card">
+    <h2>Bins <small id="summary"></small></h2>
+    <div id="list"></div>
+  </aside>
+</main>
+
+<!-- Settings -->
+<dialog id="dSet"><form method="dialog" id="fSet">
+  <h3>Settings</h3>
+  <label for="sBroker">MQTT broker (WebSocket, wss://)</label>
+  <input id="sBroker" autocomplete="off">
+  <label for="sPrefix">Topic prefix (keep it unique, the ESP32 must use the same)</label>
+  <input id="sPrefix" autocomplete="off">
+  <label for="sFull">Alert when fill level reaches (%)</label>
+  <input id="sFull" type="number" min="10" max="100">
+  <label for="sStale">Mark bin offline after no data for (minutes)</label>
+  <input id="sStale" type="number" min="1" max="1440">
+  <div id="bgWrap" hidden><label style="display:flex;gap:10px;align-items:center;color:var(--ink);font-size:16px">
+    <input type="checkbox" id="sBg" style="width:22px;height:22px"> Alert me even when the app is closed</label></div>
+  <label for="sMap">Campus map image</label>
+  <input id="sMap" type="file" accept="image/*">
+  <p>For the ESP32 sketch, use:</p>
+  <pre id="snip"></pre>
+  <div class="acts">
+    <button type="button" id="bCopy">Copy ESP32 config</button>
+    <button type="button" id="bNotif">Enable notifications</button>
+    <button type="button" id="bTest">Test alert</button>
+    <button type="button" id="bExport">Copy layout</button>
+    <button type="button" id="bImport">Paste layout</button>
+    <button value="cancel">Close</button>
+    <button class="pri" value="ok" id="bSave">Save and connect</button>
+  </div>
+</form></dialog>
+
+<!-- Add / edit bin -->
+<dialog id="dBin"><form method="dialog" id="fBin">
+  <h3 id="binTitle">Place a bin</h3>
+  <label for="bId">Bin ID (must match BIN_ID on the ESP32)</label>
+  <input id="bId" list="seenIds" required pattern="[A-Za-z0-9_\-]+" autocomplete="off">
+  <datalist id="seenIds"></datalist>
+  <label for="bName">Location name</label>
+  <input id="bName" placeholder="e.g. Library entrance" autocomplete="off">
+  <div class="acts">
+    <button type="button" class="danger" id="bDel">Delete</button>
+    <button value="cancel" formnovalidate>Cancel</button>
+    <button class="pri" value="ok">Save</button>
+  </div>
+</form></dialog>
+
+<!-- Bin details / paste layout -->
+<dialog id="dInfo"><form method="dialog"><h3 id="iTitle"></h3><div id="iBody"></div>
+  <div class="acts"><button value="cancel">Close</button></div></form></dialog>
+<dialog id="dPaste"><form method="dialog"><h3>Paste layout</h3>
+  <p>Paste the text you copied with "Copy layout" (bins and positions; the map image is not included).</p>
+  <textarea id="pasteBox" rows="6" style="width:100%;font:13px monospace;border-radius:10px;padding:8px"></textarea>
+  <div class="acts"><button value="cancel">Cancel</button><button class="pri" value="ok">Load</button></div></form></dialog>
+
+<div class="toast" id="toast"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+{
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const store = {
+  get(k, d){ try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch(e){ return d; } },
+  set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch(e){ return false; } }
+};
+
+// Sample map shown until you upload your campus map
+const SAMPLE_MAP = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800">
+<rect width="1200" height="800" fill="#dcead9"/><path d="M0 400H1200M600 0V800" stroke="#f8f6ee" stroke-width="46"/>
+<path d="M0 400H1200M600 0V800" stroke="#c9c4b4" stroke-width="2" stroke-dasharray="14 12"/>
+<g fill="#b9c4cf" stroke="#7d8a96" stroke-width="3">
+<rect x="90" y="80" width="380" height="220" rx="8"/><rect x="730" y="70" width="380" height="250" rx="8"/>
+<rect x="100" y="500" width="300" height="230" rx="8"/><rect x="760" y="500" width="340" height="220" rx="8"/></g>
+<circle cx="600" cy="400" r="70" fill="#9fcf95" stroke="#6ea866" stroke-width="3"/>
+<g font-family="sans-serif" font-size="30" fill="#36424d" text-anchor="middle">
+<text x="280" y="200">Library</text><text x="920" y="205">Engineering</text>
+<text x="250" y="625">Canteen</text><text x="930" y="620">Gym</text><text x="600" y="410" font-size="22">Plaza</text></g>
+<text x="20" y="785" font-family="sans-serif" font-size="20" fill="#5b6b60">Sample map — upload your campus map in Settings</text></svg>`);
+
+const DEFAULT_CFG = {
+  broker: 'wss://broker.hivemq.com:8884/mqtt',
+  prefix: 'campusbins/' + Math.random().toString(36).slice(2, 8),
+  full: 80, stale: 5
+};
+let cfg = Object.assign({}, DEFAULT_CFG, store.get('cba.cfg', {}));
+store.set('cba.cfg', cfg);
+let bins = store.get('cba.bins', [
+  {id:'BIN01', name:'Library entrance', x:39, y:40},
+  {id:'BIN02', name:'Canteen', x:20, y:60}
+]);
+let state = store.get('cba.state', {});  // id -> {fill, ts, online, dist, rssi}
+let mapSrc = store.get('cba.map', null);
+let editing = false, zoom = 1, client = null, alerted = {}, editIdx = -1, pendingXY = null;
+
+const img = $('#map'), stage = $('#stage'), wrap = $('#wrap');
+img.src = mapSrc || SAMPLE_MAP;
+
+function toast(msg){ const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(()=>t.classList.remove('show'), 2600); }
+
+function status(id){
+  const s = state[id];
+  if (!s || s.online === false || Date.now() - s.ts > cfg.stale * 60000) return {k:'off', c:'var(--off)', label:'Offline'};
+  if (s.fill >= cfg.full) return {k:'full', c:'var(--full)', label:'FULL'};
+  if (s.fill >= cfg.full * 0.7) return {k:'warn', c:'var(--warn)', label:'Filling'};
+  return {k:'ok', c:'var(--ok)', label:'OK'};
+}
+function ago(ts){ if(!ts) return 'never'; const s = Math.round((Date.now()-ts)/1000); return s<60 ? s+'s ago' : s<3600 ? Math.round(s/60)+' min ago' : Math.round(s/3600)+' h ago'; }
+
+function render(){
+  // pins
+  $('#pins').innerHTML = bins.map((b,i) => { const st = status(b.id), s = state[b.id];
+    const pct = s && st.k !== 'off' ? Math.round(s.fill) + '%' : '–';
+    return `<button type="button" class="mk ${st.k}" data-i="${i}" style="left:${b.x}%;top:${b.y}%;--c:${st.c}" aria-label="${esc(b.name)} ${st.label}">
+      <span class="pin"><b>${esc(pct)}</b></span><span class="tag">${esc(b.name || b.id)}</span></button>`; }).join('');
+  // list, full bins first
+  const order = bins.map((b,i)=>({b,i,st:status(b.id)})).sort((a,z)=>({full:0,warn:1,ok:2,off:3}[a.st.k]-{full:0,warn:1,ok:2,off:3}[z.st.k]));
+  $('#list').innerHTML = order.length ? order.map(({b,i,st}) => { const s = state[b.id] || {};
+    const f = st.k==='off' ? 0 : Math.max(0, Math.min(100, s.fill||0));
+    return `<div class="bin" style="--c:${st.c}"><div><div class="nm">${esc(b.name || b.id)}</div>
+      <div class="meta">${esc(b.id)} · ${st.label}${st.k!=='off' ? ' · '+Math.round(f)+'%' : ''} · ${esc(ago(s.ts))}</div></div>
+      <button type="button" data-loc="${i}">Locate</button><div class="bar"><i style="width:${f}%"></i></div></div>`; }).join('')
+    : '<div class="empty">No bins yet. Tap “Edit map”, then tap the map where a bin is.</div>';
+  const full = order.filter(o=>o.st.k==='full');
+  $('#summary').textContent = `${full.length} full · ${bins.length} total`;
+  // alert banner
+  const al = $('#alerts');
+  al.classList.toggle('show', full.length > 0);
+  al.innerHTML = full.map(o => `<div class="row"><span><b>${esc(o.b.name||o.b.id)}</b> is full (${Math.round(state[o.b.id].fill)}%)</span>
+    <button type="button" data-loc="${o.i}">Show on map</button></div>`).join('');
+  // seen-but-unplaced IDs for the add dialog
+  $('#seenIds').innerHTML = Object.keys(state).filter(id=>!bins.some(b=>b.id===id)).map(id=>`<option value="${esc(id)}">`).join('');
+  document.title = full.length ? `(${full.length}) Campus Bin Alert` : 'Campus Bin Alert';
+  syncNative();
+}
+
+// ---------- Android app bridge (only present inside the Android app) ----------
+const NATIVE = !!window.Android;
+let lastNative = '';
+function syncNative(){
+  if (!NATIVE) return;
+  try {
+    const u = new URL(cfg.broker.replace(/^wss?:/, 'https:'));
+    const j = JSON.stringify({host: u.hostname, port: 1883, prefix: cfg.prefix, full: cfg.full, enabled: cfg.bg !== false,
+      names: Object.fromEntries(bins.map(b => [b.id, b.name || b.id]))});
+    if (j !== lastNative) { lastNative = j; window.Android.configure(j); }
+  } catch(e){}
+}
+async function copyText(t){
+  if (NATIVE) { window.Android.copy(t); return; }
+  await navigator.clipboard.writeText(t);
+}
+window.locateById = id => { const i = bins.findIndex(b => b.id === id); if (i >= 0) locate(i); };
+
+function setZoom(z){
+  const cx = (wrap.scrollLeft + wrap.clientWidth/2) / stage.offsetWidth, cy = (wrap.scrollTop + wrap.clientHeight/2) / stage.offsetHeight;
+  zoom = Math.max(1, Math.min(5, z));
+  stage.style.width = (wrap.clientWidth * zoom) + 'px';
+  wrap.scrollLeft = cx * stage.offsetWidth - wrap.clientWidth/2;
+  wrap.scrollTop = cy * stage.offsetHeight - wrap.clientHeight/2;
+}
+function locate(i){
+  const b = bins[i]; if (!b) return;
+  if (zoom < 2) setZoom(2.2);
+  wrap.scrollIntoView({behavior:'smooth', block:'start'});
+  wrap.scrollTo({left: b.x/100*stage.offsetWidth - wrap.clientWidth/2, top: b.y/100*stage.offsetHeight - wrap.clientHeight/2, behavior:'smooth'});
+  requestAnimationFrame(()=>{ const el = document.querySelector(`.mk[data-i="${i}"]`); if (el){ el.classList.add('hl'); setTimeout(()=>el.classList.remove('hl'), 4000); } });
+}
+
+// ---------- alerts ----------
+let actx = null;
+function beep(){
+  try { actx = actx || new (window.AudioContext||window.webkitAudioContext)();
+    [0, .25, .5].forEach(t => { const o = actx.createOscillator(), g = actx.createGain();
+      o.frequency.value = 880; o.connect(g); g.connect(actx.destination);
+      g.gain.setValueAtTime(.2, actx.currentTime+t); g.gain.exponentialRampToValueAtTime(.001, actx.currentTime+t+.2);
+      o.start(actx.currentTime+t); o.stop(actx.currentTime+t+.2); });
+  } catch(e){}
+}
+function checkAlerts(){
+  bins.forEach((b,i) => {
+    const full = status(b.id).k === 'full';
+    if (full && !alerted[b.id]) {
+      alerted[b.id] = true;
+      beep(); try { navigator.vibrate && navigator.vibrate([300,150,300]); } catch(e){}
+      try { if ('Notification' in window && Notification.permission === 'granted') {
+        const n = new Notification('Trash bin full', {body: `${b.name||b.id} is ${Math.round(state[b.id].fill)}% full`, tag: b.id});
+        n.onclick = () => { window.focus(); locate(i); }; } } catch(e){}
+      toast(`${b.name||b.id} is full`);
+    }
+    if (!full) alerted[b.id] = false;
+  });
+}
+
+function onData(id, data){
+  const s = state[id] || {};
+  Object.assign(s, data, {ts: Date.now()});
+  if (data.online === undefined) s.online = true;
+  state[id] = s; store.set('cba.state', state);
+  render(); checkAlerts();
+}
+
+// ---------- MQTT ----------
+function connect(){
+  const pill = $('#conn');
+  if (client) { try { client.end(true); } catch(e){} client = null; }
+  if (!window.mqtt) { pill.className = 'pill err'; pill.textContent = 'MQTT library failed to load'; return; }
+  pill.className = 'pill'; pill.textContent = 'Connecting…';
+  try {
+    client = mqtt.connect(cfg.broker, {clientId: 'cba-app-' + Math.random().toString(16).slice(2,10), reconnectPeriod: 4000, connectTimeout: 10000});
+  } catch(e){ pill.className = 'pill err'; pill.textContent = 'Bad broker URL'; return; }
+  client.on('connect', () => { pill.className = 'pill live'; pill.textContent = 'Live';
+    client.subscribe(cfg.prefix + '/bins/+/status'); client.subscribe(cfg.prefix + '/bins/+/online'); });
+  client.on('reconnect', () => { pill.className = 'pill'; pill.textContent = 'Reconnecting…'; });
+  client.on('error', () => { pill.className = 'pill err'; pill.textContent = 'Connection error'; });
+  client.on('offline', () => { pill.className = 'pill err'; pill.textContent = 'Offline'; });
+  client.on('message', (topic, payload) => {
+    const parts = topic.slice(cfg.prefix.length + 1).split('/'); // bins/<id>/<kind>
+    const id = parts[1], kind = parts[2], txt = payload.toString();
+    if (!/^[A-Za-z0-9_\-]+$/.test(id || '')) return;
+    if (kind === 'online') return onData(id, {online: txt === '1'});
+    try { const j = JSON.parse(txt); const fill = Number(j.fill);
+      if (!isFinite(fill)) return;
+      onData(id, {fill, dist: Number(j.distance_cm) || null, rssi: Number(j.rssi) || null, online: true});
+    } catch(e){ const n = Number(txt); if (isFinite(n)) onData(id, {fill: n, online: true}); }
+  });
+}
+
+// ---------- events ----------
+$('#zIn').onclick = () => setZoom(zoom * 1.4);
+$('#zOut').onclick = () => setZoom(zoom / 1.4);
+$('#zFit').onclick = () => setZoom(1);
+window.addEventListener('resize', () => setZoom(zoom));
+img.onload = () => setZoom(zoom);
+
+$('#btnEdit').onclick = () => { editing = !editing; stage.classList.toggle('editing', editing);
+  $('#btnEdit').classList.toggle('on', editing); $('#btnEdit').textContent = editing ? 'Done' : 'Edit map';
+  $('#hint').textContent = editing ? 'Tap the map to place a bin. Tap a pin to rename or delete it.' : 'Tap a pin for details. Full bins pulse red.'; };
+
+stage.addEventListener('click', e => {
+  const mk = e.target.closest('.mk');
+  if (mk) { const i = +mk.dataset.i, b = bins[i];
+    if (editing) { editIdx = i; pendingXY = null; $('#binTitle').textContent = 'Edit bin'; $('#bId').value = b.id; $('#bName').value = b.name; $('#bDel').hidden = false; $('#dBin').showModal(); }
+    else { const s = state[b.id] || {}, st = status(b.id);
+      $('#iTitle').textContent = b.name || b.id;
+      $('#iBody').innerHTML = `<p>ID: <b>${esc(b.id)}</b></p><p>Status: <b>${esc(st.label)}</b></p>
+        <p>Fill level: <b>${s.fill!=null ? esc(Math.round(s.fill))+'%' : 'no data'}</b>${s.dist ? ' ('+esc(s.dist)+' cm to trash)' : ''}</p>
+        <p>Wi-Fi signal: ${s.rssi ? esc(s.rssi)+' dBm' : '–'}</p><p>Last update: ${esc(ago(s.ts))}</p>`;
+      $('#dInfo').showModal(); }
+    return; }
+  if (!editing) return;
+  const r = stage.getBoundingClientRect();
+  pendingXY = {x: +((e.clientX - r.left) / r.width * 100).toFixed(2), y: +((e.clientY - r.top) / r.height * 100).toFixed(2)};
+  editIdx = -1; $('#binTitle').textContent = 'Place a bin'; $('#bId').value = ''; $('#bName').value = ''; $('#bDel').hidden = true;
+  $('#dBin').showModal();
+});
+$('#dBin').addEventListener('close', () => {
+  if ($('#dBin').returnValue !== 'ok') return;
+  const id = $('#bId').value.trim(), name = $('#bName').value.trim();
+  if (!id) return;
+  if (bins.some((b,i)=>b.id===id && i!==editIdx)) { toast('That bin ID is already on the map'); return; }
+  if (editIdx >= 0) Object.assign(bins[editIdx], {id, name});
+  else if (pendingXY) bins.push({id, name, ...pendingXY});
+  store.set('cba.bins', bins); render();
+});
+$('#bDel').onclick = () => { if (editIdx >= 0) { bins.splice(editIdx, 1); store.set('cba.bins', bins); render(); } $('#dBin').close('cancel'); };
+
+document.addEventListener('click', e => { const l = e.target.closest('[data-loc]'); if (l) locate(+l.dataset.loc); });
+
+function snippet(){
+  const u = new URL(cfg.broker.replace(/^wss?:/, 'https:'));
+  return `const char* MQTT_HOST   = "${u.hostname}";\nconst int   MQTT_PORT   = 1883;\nconst char* TOPIC_PREFIX = "${cfg.prefix}";`;
+}
+$('#btnSet').onclick = () => { $('#sBroker').value = cfg.broker; $('#sPrefix').value = cfg.prefix; $('#sFull').value = cfg.full; $('#sStale').value = cfg.stale;
+  $('#bgWrap').hidden = !NATIVE; $('#sBg').checked = cfg.bg !== false;
+  try { $('#snip').textContent = snippet(); } catch(e){ $('#snip').textContent = 'Check the broker URL'; }
+  $('#dSet').showModal(); };
+$('#dSet').addEventListener('close', () => {
+  if ($('#dSet').returnValue !== 'ok') return;
+  cfg.broker = $('#sBroker').value.trim() || DEFAULT_CFG.broker;
+  cfg.prefix = $('#sPrefix').value.trim().replace(/\/+$/, '') || DEFAULT_CFG.prefix;
+  cfg.full = Math.min(100, Math.max(10, +$('#sFull').value || 80));
+  cfg.stale = Math.max(1, +$('#sStale').value || 5);
+  if (NATIVE) cfg.bg = $('#sBg').checked;
+  store.set('cba.cfg', cfg); render(); connect();
+});
+$('#bCopy').onclick = async () => { try { await copyText(snippet()); toast('Copied'); } catch(e){ toast('Copy failed, select the text instead'); } };
+$('#bNotif').onclick = async () => { beep();
+  if (NATIVE) { window.Android.requestNotifications(); return; }
+  if (!('Notification' in window)) return toast('This browser has no notifications; sound and vibration still work');
+  try { const p = await Notification.requestPermission(); toast(p === 'granted' ? 'Notifications on' : 'Notifications blocked'); } catch(e){ toast('Notifications unavailable'); } };
+$('#bTest').onclick = () => { if (!bins.length) return toast('Place a bin first');
+  const b = bins[Math.floor(Math.random()*bins.length)]; alerted[b.id] = false; $('#dSet').close('cancel');
+  onData(b.id, {fill: 95, dist: 3, rssi: -58, online: true}); locate(bins.indexOf(b)); };
+$('#bExport').onclick = async () => { try { await copyText(JSON.stringify({cfg, bins})); toast('Layout copied'); } catch(e){ toast('Copy failed'); } };
+$('#bImport').onclick = () => { $('#pasteBox').value = ''; $('#dPaste').showModal(); };
+$('#dPaste').addEventListener('close', () => { if ($('#dPaste').returnValue !== 'ok') return;
+  try { const j = JSON.parse($('#pasteBox').value);
+    if (Array.isArray(j.bins)) bins = j.bins.filter(b=>b && /^[A-Za-z0-9_\-]+$/.test(b.id)).map(b=>({id:b.id, name:String(b.name||''), x:+b.x, y:+b.y}));
+    if (j.cfg) Object.assign(cfg, j.cfg);
+    store.set('cba.bins', bins); store.set('cba.cfg', cfg); render(); connect(); toast('Layout loaded');
+  } catch(e){ toast('That text is not a valid layout'); } });
+
+$('#sMap').onchange = e => { const f = e.target.files[0]; if (!f) return;
+  const fr = new FileReader(); fr.onload = () => { const im = new Image(); im.onload = () => {
+    const max = 2400, k = Math.min(1, max / Math.max(im.width, im.height));
+    const c = document.createElement('canvas'); c.width = Math.round(im.width*k); c.height = Math.round(im.height*k);
+    c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+    mapSrc = c.toDataURL('image/jpeg', .85); img.src = mapSrc;
+    toast(store.set('cba.map', mapSrc) ? 'Map saved' : 'Map shown, but too large to remember. Use a smaller image.');
+  }; im.src = fr.result; }; fr.readAsDataURL(f); };
+
+setInterval(() => { render(); checkAlerts(); }, 30000); // re-check offline timeouts
+render(); setZoom(1); connect();
+}
+</script>
+</body>
+</html>
