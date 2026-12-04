@@ -1,4 +1,4 @@
-# Campus Bin Alert (Android)
+# Campus Bin Alert (Android) [CLAUDE CODED]
 
 Shows every smart trash bin on your campus map and alerts you when one is full,
 even when the app is closed (a background service keeps listening).
