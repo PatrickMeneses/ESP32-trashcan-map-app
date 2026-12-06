@@ -16,11 +16,45 @@ even when the app is closed (a background service keeps listening).
 2. Open the repo's Actions tab and wait for "Build APK" to finish (about 5 minutes).
 3. Open the finished run, download `CampusBinAlert-apk`, unzip it, and install the APK.
 
-## First run
+## Set up the bin (ESP8266)
+
+**Arduino IDE setup**
+1. File > Preferences > Additional Boards Manager URLs, add:
+   `http://arduino.esp8266.com/stable/package_esp8266com_index.json`
+2. Boards Manager: install **esp8266**, then pick **NodeMCU 1.0 (ESP-12E Module)**.
+3. Library Manager: install **PubSubClient** (by Nick O'Leary) and **WiFiManager** (by tzapu).
+4. In `campus_bin_esp8266.ino`, set `TOPIC` to `<your prefix>/bins/BIN01/status`
+   (prefix from the app's Settings) and `BIN_DEPTH_CM` to the depth of the empty bin. Upload.
+
+**Connect the bin to Wi-Fi (from your phone)**
+1. Power on the bin. If it can't find a saved network within 20 seconds, it opens a hotspot
+   called **CampusBin-Setup** (password `binsetup123`).
+2. Join it on your phone. The setup page opens by itself (or go to `192.168.4.1`).
+3. Tap **Configure WiFi**, pick your network, enter its password, Save.
+   The bin remembers it after power off. To switch, turn the old network off and repeat.
+4. The network must be **2.4 GHz** and **WPA2-Personal** (phone hotspots: check both settings).
+
+## First run of the app
 1. Allow notifications when asked.
-2. Settings: upload your campus map, then tap "Copy ESP32 config" and paste it into the sketch.
-3. Tap "Edit map" and tap where each bin is. Use the same ID as `BIN_ID` on that ESP32.
+2. Settings: upload your campus map. Note the **topic prefix** shown there
+   (e.g. `campusbins/gczgw7`); it must match the `TOPIC` in the sketch.
+3. Tap "Edit map" and tap where each bin is. Use the same ID as in the sketch's `TOPIC`
+   (e.g. `BIN01`, capitals matter).
 4. Keep "Alert me even when the app is closed" ticked.
+
+## Wiring
+
+| Header | NodeMCU pin | Part | Notes |
+| --- | --- | --- | --- |
+| 1 | A0 | Gas sensor | |
+| 2 | D0 | Ultrasonic ECHO | through 1kΩ / 2kΩ divider |
+| 3 | D1 | Capacitive sensor (LJC18A3-B-Z/BY) | brown to +12V, blue to GND, black through 4.7kΩ, then 1kΩ / 2kΩ divider |
+| 4 | D2 | Inductive sensor | |
+| – | D3 | Ultrasonic TRIG | **no** divider (D3 must stay HIGH at boot) |
+| – | D5 | Servo | power from 5V (VIN or separate supply), not 3V3 |
+
+All grounds (ESP8266, 12V supply, sensors, servo) must be connected together.
+When the capacitive sensor triggers, the servo moves to 180° for 1 second, then back to 0°.
 
 ## If background alerts stop
 Some phones (Xiaomi, Oppo, Vivo, realme, Huawei, Samsung) kill background apps to save battery.
@@ -28,7 +62,8 @@ Go to Settings > Apps > Campus Bin Alert > Battery and choose "Unrestricted" / "
 and on Xiaomi also turn on "Autostart".
 
 ## How it fits together
-ESP32 --MQTT--> broker.hivemq.com --> this app (map view + background service)
+ESP8266 --MQTT--> broker.hivemq.com --> this app (map view + background service)
 
-Topics: `<prefix>/bins/<BIN_ID>/status` with `{"fill":82,"distance_cm":10.8,"rssi":-61}`
-and `<prefix>/bins/<BIN_ID>/online` (`1` / `0`).
+Topic: `<prefix>/bins/<BIN_ID>/status`, sent every 10 seconds, e.g.
+`{"fill":82,"distance_cm":11,"gas":312,"cap":0,"ir":1}`
+(the app uses `fill`; `gas`, `cap` and `ir` are sent for later use).
