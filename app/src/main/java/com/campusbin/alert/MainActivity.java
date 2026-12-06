@@ -11,14 +11,18 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
+
+import androidx.webkit.WebViewAssetLoader;
 
 import org.json.JSONObject;
 
@@ -29,11 +33,18 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
     private static final int FILE_REQ = 1;
     private static final int NOTIF_REQ = 2;
+    private static final int LOC_REQ = 3;
+    // Serves assets/ from a secure https:// address so GPS (geolocation) works in the WebView
+    private static final String APP_URL = "https://appassets.androidplatform.net/assets/index.html";
+    private static final String APP_HOST = "appassets.androidplatform.net";
 
     private WebView web;
     private ValueCallback<Uri[]> fileCallback;
     private boolean pageReady = false;
     private String pendingBinId;
+    private WebViewAssetLoader assetLoader;
+    private GeolocationPermissions.Callback geoCallback;
+    private String geoOrigin;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -46,6 +57,11 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);          // keeps bins, map and settings
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setAllowFileAccess(true);
+        s.setGeolocationEnabled(true);
+
+        assetLoader = new WebViewAssetLoader.Builder()
+                .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
+                .build();
 
         web.addJavascriptInterface(new Bridge(), "Android");
 
@@ -57,8 +73,14 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+                return assetLoader.shouldInterceptRequest(req.getUrl());
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
+                if (APP_HOST.equals(u.getHost())) return false;     // our own page
                 if ("http".equals(u.getScheme()) || "https".equals(u.getScheme())) {
                     startActivity(new Intent(Intent.ACTION_VIEW, u));  // open links in the browser
                     return true;
@@ -67,8 +89,21 @@ public class MainActivity extends Activity {
             }
         });
 
-        // Lets the "Campus map image" picker in Settings open the gallery
         web.setWebChromeClient(new WebChromeClient() {
+            // Lets the map use the phone's GPS
+            @Override
+            public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+                if (hasLocationPermission()) {
+                    callback.invoke(origin, true, false);
+                } else {
+                    geoOrigin = origin;
+                    geoCallback = callback;
+                    requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION}, LOC_REQ);
+                }
+            }
+
+            // Lets file inputs open the gallery
             @Override
             public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams params) {
                 if (fileCallback != null) fileCallback.onReceiveValue(null);
@@ -84,7 +119,7 @@ public class MainActivity extends Activity {
         });
 
         handleIntent(getIntent());
-        web.loadUrl("file:///android_asset/index.html");
+        web.loadUrl(APP_URL);
         askNotificationPermission();
 
         // Resume background watching if it was set up before
@@ -113,6 +148,11 @@ public class MainActivity extends Activity {
         web.evaluateJavascript("window.locateById && window.locateById(" + JSONObject.quote(id) + ")", null);
     }
 
+    private boolean hasLocationPermission() {
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
     private void askNotificationPermission() {
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -123,6 +163,13 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
+        if (code == LOC_REQ && geoCallback != null) {
+            boolean ok = hasLocationPermission();
+            geoCallback.invoke(geoOrigin, ok, false);
+            geoCallback = null;
+            if (!ok) Toast.makeText(this, "Location is off. Allow it in Android settings to use GPS.", Toast.LENGTH_LONG).show();
+            return;
+        }
         if (code == NOTIF_REQ && results.length > 0) {
             Toast.makeText(this, results[0] == PackageManager.PERMISSION_GRANTED
                     ? "Notifications on" : "Notifications are off. Turn them on in Android settings to get alerts.",
@@ -162,6 +209,18 @@ public class MainActivity extends Activity {
                 if (j.optBoolean("enabled", true)) BinWatchService.start(MainActivity.this);
                 else stopService(new Intent(MainActivity.this, BinWatchService.class));
             } catch (Exception ignored) { }
+        }
+
+        /** Settings saved by the previous version, so the topic prefix survives the update */
+        @JavascriptInterface
+        public String getConfig() {
+            SharedPreferences p = getSharedPreferences(BinWatchService.PREFS, MODE_PRIVATE);
+            try {
+                JSONObject j = new JSONObject();
+                if (!p.getString("prefix", "").isEmpty()) j.put("prefix", p.getString("prefix", ""));
+                j.put("full", p.getInt("full", 80));
+                return j.toString();
+            } catch (Exception e) { return "{}"; }
         }
 
         @JavascriptInterface

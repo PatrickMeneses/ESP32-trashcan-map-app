@@ -35,12 +35,17 @@ even when the app is closed (a background service keeps listening).
 4. The network must be **2.4 GHz** and **WPA2-Personal** (phone hotspots: check both settings).
 
 ## First run of the app
-1. Allow notifications when asked.
-2. Settings: upload your campus map. Note the **topic prefix** shown there
-   (e.g. `campusbins/gczgw7`); it must match the `TOPIC` in the sketch.
-3. Tap "Edit map" and tap where each bin is. Use the same ID as in the sketch's `TOPIC`
-   (e.g. `BIN01`, capitals matter).
-4. Keep "Alert me even when the app is closed" ticked.
+1. Allow notifications and location when asked.
+2. Settings: check the **topic prefix** (e.g. `campusbins/gczgw7`); it must match the `TOPIC` in the sketch.
+   The campus map (`app/src/main/assets/campus-map.png`) is built in; upload a different one in Settings if needed.
+3. **Calibrate GPS** (once, outdoors): tap "Calibrate GPS", then for 3 spots far apart
+   (e.g. Entrance and two opposite corners): tap the spot on the map, stand on it, press "I'm standing here".
+   Your blue dot then follows you on the campus map.
+4. Add bins: stand next to a bin and tap **+ Add bin here**, or tap "Edit map" and tap the spot.
+   Use the same ID as in that bin's sketch `TOPIC` (e.g. `BIN01`, capitals matter). Drag pins to fine-tune.
+5. Keep "Alert me even when the app is closed" ticked.
+
+GPS on phones is accurate to about 3–10 m outdoors and worse indoors, so a pin may need a small drag.
 
 ## Wiring
 

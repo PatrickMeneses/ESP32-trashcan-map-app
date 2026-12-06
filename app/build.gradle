@@ -30,4 +30,6 @@ dependencies {
     // MQTT client used by the background service
     implementation 'org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.5'
     implementation 'androidx.core:core:1.13.1'
+    // serves the app page from https:// so GPS works in the WebView
+    implementation 'androidx.webkit:webkit:1.10.0'
 }
