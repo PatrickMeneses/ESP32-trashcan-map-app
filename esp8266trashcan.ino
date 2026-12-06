@@ -1,4 +1,4 @@
-// Campus Bin Alert - ESP8266 (NodeMCU / Wemos D1 mini)
+eeeeeeeeeeeeeeeee// Campus Bin Alert - ESP8266 (NodeMCU / Wemos D1 mini)
 // Wi-Fi is set from your phone (no password in the code).
 // Board: Tools > Board > "NodeMCU 1.0 (ESP-12E Module)"
 // Libraries: PubSubClient by Nick O'Leary
