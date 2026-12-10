@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#14532d">
+<title>Campus Bin Alert</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+/* Campus Bin Alert: live GPS map of every smart trash bin on campus.
+   ESP boards publish fill level over MQTT; this page listens and alerts. */
+:root{color-scheme:light dark;
+--bg:light-dark(#f4f6f3,#0f1511);--card:light-dark(#fff,#18211b);--ink:light-dark(#142018,#e7efe9);
+--mute:light-dark(#5b6b60,#9aab9f);--line:light-dark(#dfe5e0,#2a362e);--brand:#14532d;
+--ok:#16a34a;--warn:#f59e0b;--full:#dc2626;--off:#8a958d;--me:#2563eb}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+button,input{font:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:10px 14px;min-height:44px}
+button.pri{background:var(--brand);color:#fff;border-color:var(--brand)}
+button.danger{color:var(--full)}
+button:focus-visible,input:focus-visible{outline:3px solid #22c55e;outline-offset:2px}
+input{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font-size:16px}
+label{display:block;font-size:14px;color:var(--mute);margin:12px 0 4px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+header{position:sticky;top:0;z-index:1000;background:var(--brand);color:#fff;padding:10px max(4vw,12px);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header h1{font-size:19px;margin:0;flex:1}
+header button{background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.3);padding:8px 12px}
+header button.on{background:#fff;color:var(--brand)}
+.pill{font-size:13px;padding:4px 10px;border-radius:99px;background:rgba(0,0,0,.25);white-space:nowrap}
+.pill::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--off)}
+.pill.live::before{background:#4ade80}.pill.err::before{background:#f87171}
+
+#alerts{display:none;background:#fef2f2;color:#7f1d1d;border-bottom:2px solid var(--full);padding:10px max(4vw,12px)}
+#alerts.show{display:block}
+#alerts .row{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:4px 0}
+#alerts button{background:var(--full);color:#fff;border:0;padding:8px 14px}
+
+main{max-width:1240px;margin:0 auto;padding:12px max(3vw,10px) 40px;display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:960px){main{grid-template-columns:minmax(0,1fr) 340px;align-items:start}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+
+.maptools{display:flex;gap:8px;padding:8px;align-items:center;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.maptools .hint{font-size:14px;color:var(--mute);flex:1 1 180px}
+.maptools button{padding:6px 12px}
+#map{height:min(70vh,660px);background:#ece5d3}
+.leaflet-container{font:inherit}
+.gps{font-size:13px;color:var(--mute);padding:6px 10px;border-top:1px solid var(--line)}
+
+.bin-icon{background:none;border:0}
+.mk{position:relative;width:34px;height:34px}
+.mk .pin{position:absolute;inset:0;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:var(--c,var(--off));border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.4);display:grid;place-items:center}
+.mk .pin b{transform:rotate(45deg);color:#fff;font-size:11px}
+.mk .tag{position:absolute;top:44px;left:50%;transform:translateX(-50%);font-size:12px;background:rgba(0,0,0,.72);color:#fff;padding:1px 6px;border-radius:6px;white-space:nowrap}
+.mk.full .pin{animation:pulse 1s infinite}
+.mk .odor{position:absolute;top:-14px;left:50%;transform:translateX(-50%);font-size:11px;font-weight:700;background:#7c3aed;color:#fff;padding:0 6px;border-radius:6px;white-space:nowrap}
+.mk.smell:not(.full) .pin{animation:pulseO 1s infinite}
+@keyframes pulseO{0%,100%{box-shadow:0 0 0 0 rgba(124,58,237,.7)}50%{box-shadow:0 0 0 14px rgba(124,58,237,0)}}
+#alerts .row.od button{background:#7c3aed}
+.mk.hl .pin{outline:4px solid #facc15;outline-offset:3px}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(220,38,38,.7)}50%{box-shadow:0 0 0 14px rgba(220,38,38,0)}}
+
+aside h2{font-size:17px;margin:0;padding:12px 14px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between}
+aside h2 small{color:var(--mute);font-weight:400}
+.bin{padding:10px 14px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center}
+.bin .nm{font-weight:600}.bin .meta{font-size:13px;color:var(--mute)}
+.bin .acts{display:flex;gap:6px}
+.bar{grid-column:1/-1;height:8px;border-radius:99px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--c,var(--off));transition:width .4s}
+.bin button{padding:6px 10px;font-size:14px}
+.empty{padding:20px 14px;color:var(--mute);font-size:15px}
+
+dialog{border:0;border-radius:16px;padding:0;width:min(480px,94vw);background:var(--card);color:var(--ink);box-shadow:0 20px 60px rgba(0,0,0,.4)}
+dialog::backdrop{background:rgba(0,0,0,.5)}
+dialog form{padding:18px}
+dialog h3{margin:0 0 4px;font-size:19px}
+dialog .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:18px;flex-wrap:wrap}
+dialog p{font-size:14px;color:var(--mute);margin:6px 0}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;font-size:13px;overflow-x:auto;white-space:pre}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 16px;border-radius:10px;font-size:14px;z-index:2000;opacity:0;transition:opacity .3s;pointer-events:none}
+.toast.show{opacity:1}
+</style>
+</head>
+<body>
+<header>
+  <h1>Campus Bin Alert</h1>
+  <span id="conn" class="pill">Offline</span>
+  <button id="btnEdit" type="button">Edit map</button>
+  <button id="btnSet" type="button">Settings</button>
+</header>
+<div id="alerts" role="alert"></div>
+
+<main>
+  <section class="card">
+    <div class="maptools">
+      <span class="hint" id="hint">Tap a pin for details. Full bins pulse red.</span>
+      <button type="button" id="bHere" class="pri">+ Add bin here</button>
+      <button type="button" id="bMe">My location</button>
+      <button type="button" id="bCal">Calibrate GPS</button>
+    </div>
+    <div id="calBar" hidden style="padding:10px;background:#eff6ff;color:#1e3a8a;border-bottom:1px solid var(--line);font-size:15px">
+      <b id="calStep"></b> <span id="calText"></span>
+      <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+        <button type="button" class="pri" id="calHere" disabled>I'm standing here</button>
+        <button type="button" id="calCancel">Cancel</button></div></div>
+    <div id="map"></div>
+    <div class="gps" id="gps">Waiting for GPS…</div>
+  </section>
+
+  <aside class="card">
+    <h2>Bins <small id="summary"></small></h2>
+    <div id="list"></div>
+  </aside>
+</main>
+
+<!-- Settings -->
+<dialog id="dSet"><form method="dialog">
+  <h3>Settings</h3>
+  <label for="sBroker">MQTT broker (WebSocket, wss://)</label>
+  <input id="sBroker" autocomplete="off">
+  <label for="sPrefix">Topic prefix (the ESP sketch must use the same)</label>
+  <input id="sPrefix" autocomplete="off">
+  <label for="sFull">Alert when fill level reaches (%)</label>
+  <input id="sFull" type="number" min="10" max="100">
+  <label for="sOdor">Odor alert when gas reading reaches (ESP8266: 0–1023, ESP32: 0–4095)</label>
+  <input id="sOdor" type="number" min="1" max="4095">
+  <label for="sStale">Mark bin offline after no data for (minutes)</label>
+  <input id="sStale" type="number" min="1" max="1440">
+  <label for="sMap">Campus map image (changing it resets GPS calibration)</label>
+  <input id="sMap" type="file" accept="image/*">
+  <div id="bgWrap" hidden><label style="display:flex;gap:10px;align-items:center;color:var(--ink);font-size:16px">
+    <input type="checkbox" id="sBg" style="width:22px;height:22px"> Alert me even when the app is closed</label></div>
+  <p>Topic for a bin's sketch:</p>
+  <pre id="snip"></pre>
+  <div class="acts">
+    <button type="button" id="bCopy">Copy topic</button>
+    <button type="button" id="bNotif">Enable notifications</button>
+    <button type="button" id="bTest">Test full alert</button>
+    <button type="button" id="bTestOdor">Test odor alert</button>
+    <button type="button" id="bExport">Copy layout</button>
+    <button type="button" id="bImport">Paste layout</button>
+    <button value="cancel">Close</button>
+    <button class="pri" value="ok">Save and connect</button>
+  </div>
+</form></dialog>
+
+<!-- Add / edit bin -->
+<dialog id="dBin"><form method="dialog">
+  <h3 id="binTitle">Add a bin</h3>
+  <p id="binWhere"></p>
+  <label for="bId">Bin ID (must match the ID in that bin's sketch)</label>
+  <input id="bId" list="seenIds" required pattern="[A-Za-z0-9_\-]+" autocomplete="off">
+  <datalist id="seenIds"></datalist>
+  <label for="bName">Location name</label>
+  <input id="bName" placeholder="e.g. Library entrance" autocomplete="off">
+  <div class="acts">
+    <button type="button" class="danger" id="bDel">Delete</button>
+    <button type="button" id="bMoveHere">Move to my location</button>
+    <button value="cancel" formnovalidate>Cancel</button>
+    <button class="pri" value="ok">Save</button>
+  </div>
+</form></dialog>
+
+<dialog id="dInfo"><form method="dialog"><h3 id="iTitle"></h3><div id="iBody"></div>
+  <div class="acts"><a id="iDir" target="_blank" rel="noopener"><button type="button">Directions</button></a><button value="cancel">Close</button></div></form></dialog>
+<dialog id="dPaste"><form method="dialog"><h3>Paste layout</h3>
+  <p>Paste the text you copied with "Copy layout".</p>
+  <textarea id="pasteBox" rows="6" style="width:100%;font:13px monospace;border-radius:10px;padding:8px"></textarea>
+  <div class="acts"><button value="cancel">Cancel</button><button class="pri" value="ok">Load</button></div></form></dialog>
+
+<div class="toast" id="toast"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+{
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const store = {
+  get(k, d){ try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch(e){ return d; } },
+  set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch(e){ return false; } }
+};
+const NATIVE = !!window.Android;
+const ID_RE = /^[A-Za-z0-9_\-]+$/;
+
+// ---------- settings (the topic prefix carries over from the previous app version) ----------
+const DEFAULT_CFG = { broker: 'wss://broker.hivemq.com:8884/mqtt', prefix: 'campusbins/' + Math.random().toString(36).slice(2, 8), full: 80, odor: 400, stale: 5 };
+let saved = store.get('cba.cfg', null);
+if (!saved && NATIVE) { try { saved = JSON.parse(window.Android.getConfig()); } catch(e){} }
+let cfg = Object.assign({}, DEFAULT_CFG, saved || {});
+store.set('cba.cfg', cfg);
+
+let bins = store.get('cba.bins3', []);         // [{id, name, x, y}] in map-image pixels
+let state = store.get('cba.state', {});         // id -> {fill, ts, online, dist}
+let calib = store.get('cba.calib', null);       // {pts:[{x,y,lat,lng}], T:{a,b,c,d,e,f,lat0,lng0}}
+let mapSrc = store.get('cba.mapimg', null) || 'campus-map.png';
+let gps = null, editing = false, client = null, alerted = {}, editIdx = -1, pendingXY = null, lastNative = '';
+let W = 1000, H = 1000;
+
+function toast(msg){ const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(()=>t.classList.remove('show'), 3000); }
+const saveBins = () => store.set('cba.bins3', bins);
+
+// ---------- GPS <-> map-image conversion (affine fit from calibration points) ----------
+const M_LAT = 110540, mLng = lat => 111320 * Math.cos(lat * Math.PI / 180);
+function toEN(lat, lng, T){ return [(lng - T.lng0) * mLng(T.lat0), (lat - T.lat0) * M_LAT]; }
+function fit(pts){
+  // least squares: x = a*E + b*N + c, y = d*E + e*N + f
+  const lat0 = pts[0].lat, lng0 = pts[0].lng, T0 = {lat0, lng0};
+  const rows = pts.map(p => toEN(p.lat, p.lng, T0));
+  const S = [[0,0,0],[0,0,0],[0,0,0]], bx = [0,0,0], by = [0,0,0];
+  rows.forEach(([E, N], i) => { const r = [E, N, 1];
+    for (let j = 0; j < 3; j++) { for (let k = 0; k < 3; k++) S[j][k] += r[j]*r[k]; bx[j] += r[j]*pts[i].x; by[j] += r[j]*pts[i].y; } });
+  const det3 = m => m[0][0]*(m[1][1]*m[2][2]-m[1][2]*m[2][1]) - m[0][1]*(m[1][0]*m[2][2]-m[1][2]*m[2][0]) + m[0][2]*(m[1][0]*m[2][1]-m[1][1]*m[2][0]);
+  const D = det3(S); if (Math.abs(D) < 1e-6) return null;
+  const solve = b => [0,1,2].map(c => det3(S.map((row, r) => row.map((v, k) => k === c ? b[r] : v))) / D);
+  const [a, b, c] = solve(bx), [d, e, f] = solve(by);
+  if (Math.abs(a*e - b*d) < 1e-9) return null;
+  return {a, b, c, d, e, f, lat0, lng0};
+}
+const pxPerM = () => calib ? Math.sqrt(Math.abs(calib.T.a*calib.T.e - calib.T.b*calib.T.d)) : 0;
+function gpsToXY(lat, lng){ const T = calib.T, [E, N] = toEN(lat, lng, T); return {x: T.a*E + T.b*N + T.c, y: T.d*E + T.e*N + T.f}; }
+function xyToGps(x, y){ const T = calib.T, det = T.a*T.e - T.b*T.d, X = x - T.c, Y = y - T.f;
+  const E = ( T.e*X - T.b*Y) / det, N = (-T.d*X + T.a*Y) / det;
+  return {lat: T.lat0 + N / M_LAT, lng: T.lng0 + E / mLng(T.lat0)}; }
+const meXY = () => (gps && calib) ? gpsToXY(gps.lat, gps.lng) : null;
+const distM = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) / pxPerM();
+const fmtDist = m => m < 1000 ? Math.round(m) + ' m' : (m/1000).toFixed(1) + ' km';
+
+// ---------- map (your campus drawing, pinch to zoom) ----------
+const map = L.map('map', {crs: L.CRS.Simple, minZoom: -3, maxZoom: 3, zoomSnap: 0.25, attributionControl: false});
+const toLL = (x, y) => L.latLng(H - y, x), fromLL = ll => ({x: ll.lng, y: H - ll.lat});
+let overlay = null;
+const pinLayer = L.layerGroup().addTo(map), meLayer = L.layerGroup().addTo(map), calLayer = L.layerGroup().addTo(map);
+
+function loadMap(src, cb){
+  const im = new Image();
+  im.onload = () => { W = im.naturalWidth; H = im.naturalHeight;
+    if (overlay) overlay.remove();
+    const bounds = [[0, 0], [H, W]];
+    overlay = L.imageOverlay(src, bounds).addTo(map);
+    map.setMaxBounds(L.latLngBounds(bounds).pad(0.3));
+    map.fitBounds(bounds); cb && cb(); };
+  im.onerror = () => { toast('Map image not found. Upload your campus map in Settings.'); W = 1000; H = 800; map.fitBounds([[0,0],[H,W]]); cb && cb(); };
+  im.src = src;
+}
+
+function status(id){
+  const s = state[id];
+  if (!s || s.online === false || Date.now() - s.ts > cfg.stale * 60000) return {k:'off', c:'var(--off)', label:'Offline'};
+  if (s.fill >= cfg.full) return {k:'full', c:'var(--full)', label:'FULL'};
+  if (s.fill >= cfg.full * 0.7) return {k:'warn', c:'var(--warn)', label:'Filling'};
+  return {k:'ok', c:'var(--ok)', label:'OK'};
+}
+function odorOn(id){ const s = state[id]; return !!s && status(id).k !== 'off' && s.gas != null && s.gas >= cfg.odor; }
+function ago(ts){ if(!ts) return 'never'; const s = Math.round((Date.now()-ts)/1000); return s<60 ? s+'s ago' : s<3600 ? Math.round(s/60)+' min ago' : Math.round(s/3600)+' h ago'; }
+
+let markers = [];
+function drawPins(){
+  pinLayer.clearLayers(); markers = [];
+  bins.forEach((b, i) => {
+    const st = status(b.id), s = state[b.id];
+    const pct = s && st.k !== 'off' ? Math.round(s.fill) + '%' : '–';
+    const icon = L.divIcon({className: 'bin-icon', iconSize: [34, 34], iconAnchor: [17, 41],
+      html: `<div class="mk ${st.k}${odorOn(b.id) ? ' smell' : ''}" style="--c:${st.c}">${odorOn(b.id) ? '<span class="odor">Odor</span>' : ''}<span class="pin"><b>${esc(pct)}</b></span><span class="tag">${esc(b.name || b.id)}</span></div>`});
+    const m = L.marker(toLL(b.x, b.y), {icon, draggable: editing, title: b.name || b.id}).addTo(pinLayer);
+    m.on('click', () => editing ? openEdit(i) : openInfo(i));
+    m.on('dragend', () => { const p = fromLL(m.getLatLng()); b.x = Math.round(p.x); b.y = Math.round(p.y); saveBins(); toast('Pin moved'); });
+    markers[i] = m;
+  });
+}
+function drawMe(){
+  meLayer.clearLayers();
+  const p = meXY(); if (!p) return;
+  L.circle(toLL(p.x, p.y), {radius: gps.acc * pxPerM(), color: '#2563eb', weight: 1, fillOpacity: .12, interactive: false}).addTo(meLayer);
+  L.circleMarker(toLL(p.x, p.y), {radius: 8, color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1}).addTo(meLayer).bindTooltip('You');
+}
+
+function render(){
+  drawPins(); drawMe();
+  const me = meXY();
+  const rank = {full:0, warn:1, ok:2, off:3};
+  const order = bins.map((b,i)=>({b, i, st: status(b.id)})).sort((a,z) => rank[a.st.k] - rank[z.st.k]);
+  $('#list').innerHTML = order.length ? order.map(({b, i, st}) => { const s = state[b.id] || {};
+    const f = st.k === 'off' ? 0 : Math.max(0, Math.min(100, s.fill || 0));
+    const d = me ? ' · ' + fmtDist(distM(me, b)) + ' away' : '';
+    return `<div class="bin" style="--c:${st.c}"><div><div class="nm">${esc(b.name || b.id)}</div>
+      <div class="meta">${esc(b.id)} · ${st.label}${st.k !== 'off' ? ' · ' + Math.round(f) + '%' : ''}${odorOn(b.id) ? ' · <b style="color:#7c3aed">Odor</b>' : ''} · ${esc(ago(s.ts))}${esc(d)}</div></div>
+      <div class="acts"><button type="button" data-loc="${i}">Locate</button></div><div class="bar"><i style="width:${f}%"></i></div></div>`; }).join('')
+    : '<div class="empty">No bins yet. Stand next to a bin and tap “+ Add bin here”, or tap “Edit map” and tap the map.</div>';
+  const full = order.filter(o => o.st.k === 'full');
+  const smelly = order.filter(o => odorOn(o.b.id));
+  $('#summary').textContent = `${full.length} full · ${smelly.length} odor · ${bins.length} total`;
+  const al = $('#alerts');
+  al.classList.toggle('show', full.length + smelly.length > 0);
+  al.innerHTML = full.map(o => `<div class="row"><span><b>${esc(o.b.name || o.b.id)}</b> is full (${Math.round(state[o.b.id].fill)}%)${me ? ' · ' + esc(fmtDist(distM(me, o.b))) : ''}</span>
+    <button type="button" data-loc="${o.i}">Show on map</button></div>`).join('')
+    + smelly.map(o => `<div class="row od"><span><b>${esc(o.b.name || o.b.id)}</b>: odor detected (gas ${esc(Math.round(state[o.b.id].gas))})${me ? ' · ' + esc(fmtDist(distM(me, o.b))) : ''}</span>
+    <button type="button" data-loc="${o.i}">Show on map</button></div>`).join('');
+  $('#seenIds').innerHTML = Object.keys(state).filter(id => !bins.some(b => b.id === id)).map(id => `<option value="${esc(id)}">`).join('');
+  $('#bCal').textContent = calib ? 'Recalibrate GPS' : 'Calibrate GPS';
+  document.title = (full.length + smelly.length) ? `(${full.length + smelly.length}) Campus Bin Alert` : 'Campus Bin Alert';
+  syncNative();
+}
+
+function locate(i){
+  const b = bins[i]; if (!b) return;
+  $('#map').scrollIntoView({behavior: 'smooth', block: 'start'});
+  const me = meXY();
+  if (me) map.flyToBounds(L.latLngBounds([toLL(me.x, me.y), toLL(b.x, b.y)]).pad(0.4), {maxZoom: 1});
+  else map.flyTo(toLL(b.x, b.y), 1);
+  setTimeout(() => { const el = markers[i]?.getElement()?.querySelector('.mk'); if (el) { el.classList.add('hl'); setTimeout(() => el.classList.remove('hl'), 4000); } }, 900);
+}
+
+// ---------- GPS ----------
+function gpsLine(){
+  if (!gps) return;
+  const p = meXY();
+  let t = `GPS ±${Math.round(gps.acc)} m`;
+  if (!calib) t += ' · Map not calibrated yet: tap “Calibrate GPS” to show your position on the map';
+  else if (p && (p.x < -50 || p.y < -50 || p.x > W + 50 || p.y > H + 50)) t += ' · You are outside the campus map';
+  else if (gps.acc > 20) t += ' · Accuracy is low; go outdoors or wait a moment';
+  $('#gps').textContent = t;
+}
+let rt = 0; const renderSoon = () => { clearTimeout(rt); rt = setTimeout(render, 400); };
+if ('geolocation' in navigator) navigator.geolocation.watchPosition(
+  p => { gps = {lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy}; gpsLine(); updateCalButton(); renderSoon(); },
+  e => { $('#gps').textContent = e.code === 1 ? 'Location permission denied. Allow location for this app to use GPS.' : 'Waiting for GPS… (turn on Location)'; },
+  {enableHighAccuracy: true, maximumAge: 3000, timeout: 20000});
+else $('#gps').textContent = 'GPS is not available on this device.';
+
+// ---------- calibration: tap a spot on the map, stand there, press "I'm standing here" (3 spots) ----------
+let cal = null; // {pts:[], spot:{x,y}|null}
+function calUI(){
+  const on = !!cal; $('#calBar').hidden = !on;
+  if (!on) { calLayer.clearLayers(); return; }
+  const n = cal.pts.length + 1;
+  $('#calStep').textContent = `Calibration ${n} of 3.`;
+  $('#calText').textContent = cal.spot
+    ? 'Now stand exactly on that spot and press “I’m standing here”.'
+    : (n === 1 ? 'Go to a spot you can find on the map (e.g. the Entrance or a building corner) and tap it on the map.'
+               : 'Walk to another spot FAR from the others (opposite corner of campus is best) and tap it on the map.');
+  updateCalButton();
+  calLayer.clearLayers();
+  cal.pts.forEach((p, i) => L.circleMarker(toLL(p.x, p.y), {radius: 7, color: '#fff', weight: 2, fillColor: '#7c3aed', fillOpacity: 1}).bindTooltip('Point ' + (i+1), {permanent: true, direction: 'right'}).addTo(calLayer));
+  if (cal.spot) L.circleMarker(toLL(cal.spot.x, cal.spot.y), {radius: 10, color: '#7c3aed', weight: 3, fillOpacity: .2}).addTo(calLayer);
+}
+function updateCalButton(){ if (cal) $('#calHere').disabled = !(cal.spot && gps); }
+$('#bCal').onclick = () => { if (editing) $('#btnEdit').click(); cal = {pts: [], spot: null}; calUI(); };
+$('#calCancel').onclick = () => { cal = null; calUI(); };
+$('#calHere').onclick = () => {
+  if (!cal || !cal.spot || !gps) return;
+  if (gps.acc > 25) toast(`GPS accuracy is ±${Math.round(gps.acc)} m; waiting outdoors for a better fix gives a more accurate map`);
+  cal.pts.push({x: cal.spot.x, y: cal.spot.y, lat: gps.lat, lng: gps.lng});
+  cal.spot = null;
+  if (cal.pts.length < 3) return calUI();
+  const T = fit(cal.pts);
+  const far = Math.min(...cal.pts.map((p, i) => Math.min(...cal.pts.filter((_, j) => j !== i).map(q => Math.hypot(p.x - q.x, p.y - q.y)))));
+  if (!T || far < Math.min(W, H) * 0.15) { toast('The spots were too close together or in a straight line. Try again with spots far apart.'); cal = {pts: [], spot: null}; return calUI(); }
+  calib = {pts: cal.pts, T}; store.set('cba.calib', calib); cal = null; calUI();
+  toast('Calibrated! Your blue dot should now match where you are.'); gpsLine(); render();
+};
+
+// ---------- add / edit ----------
+function openAdd(p, how){
+  editIdx = -1; pendingXY = p;
+  $('#binTitle').textContent = 'Add a bin'; $('#bId').value = ''; $('#bName').value = '';
+  $('#binWhere').textContent = how; $('#bDel').hidden = true; $('#bMoveHere').hidden = true;
+  $('#dBin').showModal();
+}
+function openEdit(i){
+  const b = bins[i]; editIdx = i; pendingXY = null;
+  $('#binTitle').textContent = 'Edit bin'; $('#bId').value = b.id; $('#bName').value = b.name;
+  $('#binWhere').textContent = 'Drag the pin on the map to fine-tune its position.';
+  $('#bDel').hidden = false; $('#bMoveHere').hidden = !meXY();
+  $('#dBin').showModal();
+}
+function openInfo(i){
+  const b = bins[i], s = state[b.id] || {}, st = status(b.id), me = meXY();
+  $('#iTitle').textContent = b.name || b.id;
+  $('#iBody').innerHTML = `<p>ID: <b>${esc(b.id)}</b> · Status: <b>${esc(st.label)}</b></p>
+    <p>Fill level: <b>${s.fill != null ? esc(Math.round(s.fill)) + '%' : 'no data'}</b>${s.dist ? ' (' + esc(s.dist) + ' cm to trash)' : ''}</p>
+    <p>Gas reading: <b>${s.gas != null ? esc(Math.round(s.gas)) : 'no data'}</b>${odorOn(b.id) ? ' · <b style="color:#7c3aed">Odor detected</b>' : ''} (alert at ${esc(cfg.odor)})</p>
+    <p>Last update: ${esc(ago(s.ts))}${me ? ' · ' + esc(fmtDist(distM(me, b))) + ' from you' : ''}</p>`;
+  const dir = $('#iDir');
+  if (calib) { const g = xyToGps(b.x, b.y); dir.hidden = false; dir.href = `https://www.google.com/maps/dir/?api=1&destination=${g.lat.toFixed(6)},${g.lng.toFixed(6)}&travelmode=walking`; }
+  else dir.hidden = true;
+  $('#dInfo').showModal();
+}
+$('#bHere').onclick = () => {
+  if (!calib) return toast('Calibrate GPS first (button above the map), or use Edit map and tap the spot.');
+  const p = meXY(); if (!p) return toast('No GPS fix yet. Turn on Location and wait a moment.');
+  openAdd({x: Math.round(p.x), y: Math.round(p.y)}, `At your GPS position (±${Math.round(gps.acc)} m). You can drag the pin later in Edit map.`);
+};
+$('#bMe').onclick = () => { const p = meXY(); p ? map.flyTo(toLL(p.x, p.y), 1) : toast(calib ? 'No GPS fix yet' : 'Calibrate GPS first'); };
+map.on('click', e => {
+  const p = fromLL(e.latlng); if (p.x < 0 || p.y < 0 || p.x > W || p.y > H) return;
+  if (cal) { cal.spot = {x: Math.round(p.x), y: Math.round(p.y)}; return calUI(); }
+  if (editing) openAdd({x: Math.round(p.x), y: Math.round(p.y)}, 'At the spot you tapped on the map.');
+});
+$('#bMoveHere').onclick = () => { const p = meXY(); if (p && editIdx >= 0) { Object.assign(bins[editIdx], {x: Math.round(p.x), y: Math.round(p.y)}); saveBins(); render(); toast('Moved to your location'); } $('#dBin').close('cancel'); };
+$('#dBin').addEventListener('close', () => {
+  if ($('#dBin').returnValue !== 'ok') return;
+  const id = $('#bId').value.trim(), name = $('#bName').value.trim();
+  if (!ID_RE.test(id)) return toast('Bin ID can only use letters, numbers, - and _');
+  if (bins.some((b, i) => b.id === id && i !== editIdx)) return toast('That bin ID is already on the map');
+  if (editIdx >= 0) Object.assign(bins[editIdx], {id, name});
+  else if (pendingXY) bins.push({id, name, x: pendingXY.x, y: pendingXY.y});
+  saveBins(); render();
+});
+$('#bDel').onclick = () => { if (editIdx >= 0) { bins.splice(editIdx, 1); saveBins(); render(); } $('#dBin').close('cancel'); };
+$('#btnEdit').onclick = () => { if (cal) { cal = null; calUI(); } editing = !editing;
+  $('#btnEdit').classList.toggle('on', editing); $('#btnEdit').textContent = editing ? 'Done' : 'Edit map';
+  $('#hint').textContent = editing ? 'Tap the map to add a bin there. Drag pins to adjust; tap a pin to rename or delete.' : 'Tap a pin for details. Full bins pulse red.';
+  render(); };
+document.addEventListener('click', e => { const l = e.target.closest('[data-loc]'); if (l) locate(+l.dataset.loc); });
+
+// ---------- alerts ----------
+let actx = null, odorAlerted = {};
+function beep(){
+  try { actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    [0, .25, .5].forEach(t => { const o = actx.createOscillator(), g = actx.createGain();
+      o.frequency.value = 880; o.connect(g); g.connect(actx.destination);
+      g.gain.setValueAtTime(.2, actx.currentTime + t); g.gain.exponentialRampToValueAtTime(.001, actx.currentTime + t + .2);
+      o.start(actx.currentTime + t); o.stop(actx.currentTime + t + .2); });
+  } catch(e){}
+}
+function checkAlerts(){
+  bins.forEach((b, i) => {
+    const full = status(b.id).k === 'full';
+    if (full && !alerted[b.id]) {
+      alerted[b.id] = true;
+      beep(); try { navigator.vibrate && navigator.vibrate([300, 150, 300]); } catch(e){}
+      try { if (!NATIVE && 'Notification' in window && Notification.permission === 'granted') {
+        const n = new Notification('Trash bin full', {body: `${b.name || b.id} is ${Math.round(state[b.id].fill)}% full`, tag: b.id});
+        n.onclick = () => { window.focus(); locate(i); }; } } catch(e){}
+      toast(`${b.name || b.id} is full`);
+    }
+    if (!full) alerted[b.id] = false;
+    const smell = odorOn(b.id);
+    if (smell && !odorAlerted[b.id]) {
+      odorAlerted[b.id] = true;
+      beep(); try { navigator.vibrate && navigator.vibrate([150, 100, 150, 100, 150]); } catch(e){}
+      try { if (!NATIVE && 'Notification' in window && Notification.permission === 'granted') {
+        const n = new Notification('Odor detected', {body: `${b.name || b.id}: gas reading ${Math.round(state[b.id].gas)}`, tag: 'odor-' + b.id});
+        n.onclick = () => { window.focus(); locate(i); }; } } catch(e){}
+      toast(`Odor detected at ${b.name || b.id}`);
+    }
+    if (!smell) odorAlerted[b.id] = false;
+  });
+}
+function onData(id, data){
+  const s = state[id] || {};
+  Object.assign(s, data, {ts: Date.now()});
+  state[id] = s; store.set('cba.state', state);
+  render(); checkAlerts();
+}
+
+// ---------- MQTT ----------
+function connect(){
+  const pill = $('#conn');
+  if (client) { try { client.end(true); } catch(e){} client = null; }
+  if (!window.mqtt) { pill.className = 'pill err'; pill.textContent = 'MQTT library failed to load'; return; }
+  pill.className = 'pill'; pill.textContent = 'Connecting…';
+  try { client = mqtt.connect(cfg.broker, {clientId: 'cba-app-' + Math.random().toString(16).slice(2, 10), reconnectPeriod: 4000, connectTimeout: 10000}); }
+  catch(e){ pill.className = 'pill err'; pill.textContent = 'Bad broker URL'; return; }
+  client.on('connect', () => { pill.className = 'pill live'; pill.textContent = 'Live';
+    client.subscribe(cfg.prefix + '/bins/+/status'); client.subscribe(cfg.prefix + '/bins/+/online'); });
+  client.on('reconnect', () => { pill.className = 'pill'; pill.textContent = 'Reconnecting…'; });
+  client.on('error', () => { pill.className = 'pill err'; pill.textContent = 'Connection error'; });
+  client.on('offline', () => { pill.className = 'pill err'; pill.textContent = 'Offline'; });
+  client.on('message', (topic, payload) => {
+    const parts = topic.slice(cfg.prefix.length + 1).split('/');
+    const id = parts[1], kind = parts[2], txt = payload.toString();
+    if (!ID_RE.test(id || '')) return;
+    if (kind === 'online') return onData(id, {online: txt === '1'});
+    try { const j = JSON.parse(txt); const fill = Number(j.fill); if (!isFinite(fill)) return;
+      const gas = Number(j.gas);
+      onData(id, {fill, dist: Number(j.distance_cm) || null, gas: isFinite(gas) ? gas : null, online: true});
+    } catch(e){ const n = Number(txt); if (isFinite(n)) onData(id, {fill: n, online: true}); }
+  });
+}
+
+// ---------- Android bridge ----------
+function syncNative(){
+  if (!NATIVE) return;
+  try {
+    const u = new URL(cfg.broker.replace(/^wss?:/, 'https:'));
+    const j = JSON.stringify({host: u.hostname, port: 1883, prefix: cfg.prefix, full: cfg.full, odor: cfg.odor, enabled: cfg.bg !== false,
+      names: Object.fromEntries(bins.map(b => [b.id, b.name || b.id]))});
+    if (j !== lastNative) { lastNative = j; window.Android.configure(j); }
+  } catch(e){}
+}
+async function copyText(t){ if (NATIVE) { window.Android.copy(t); return; } await navigator.clipboard.writeText(t); }
+window.locateById = id => { const i = bins.findIndex(b => b.id === id); if (i >= 0) locate(i); };
+
+// ---------- settings dialog ----------
+const snippet = () => `const char* TOPIC = "${cfg.prefix}/bins/BIN01/status";`;
+$('#btnSet').onclick = () => { $('#sBroker').value = cfg.broker; $('#sPrefix').value = cfg.prefix; $('#sFull').value = cfg.full; $('#sOdor').value = cfg.odor; $('#sStale').value = cfg.stale;
+  $('#bgWrap').hidden = !NATIVE; $('#sBg').checked = cfg.bg !== false; $('#snip').textContent = snippet(); $('#dSet').showModal(); };
+$('#dSet').addEventListener('close', () => {
+  if ($('#dSet').returnValue !== 'ok') return;
+  cfg.broker = $('#sBroker').value.trim() || DEFAULT_CFG.broker;
+  cfg.prefix = $('#sPrefix').value.trim().replace(/\/+$/, '') || DEFAULT_CFG.prefix;
+  cfg.full = Math.min(100, Math.max(10, +$('#sFull').value || 80));
+  cfg.odor = Math.min(4095, Math.max(1, +$('#sOdor').value || 400));
+  cfg.stale = Math.max(1, +$('#sStale').value || 5);
+  if (NATIVE) cfg.bg = $('#sBg').checked;
+  store.set('cba.cfg', cfg); render(); connect();
+});
+$('#sMap').onchange = e => { const f = e.target.files[0]; if (!f) return;
+  const fr = new FileReader(); fr.onload = () => { const im = new Image(); im.onload = () => {
+    const k = Math.min(1, 2400 / Math.max(im.width, im.height));
+    const c = document.createElement('canvas'); c.width = Math.round(im.width*k); c.height = Math.round(im.height*k);
+    c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+    mapSrc = c.toDataURL('image/jpeg', .88);
+    calib = null; store.set('cba.calib', null);
+    toast(store.set('cba.mapimg', mapSrc) ? 'Map saved. Calibrate GPS again.' : 'Map shown, but too large to remember. Use a smaller image.');
+    loadMap(mapSrc, render);
+  }; im.src = fr.result; }; fr.readAsDataURL(f); };
+$('#bCopy').onclick = async () => { try { await copyText(snippet()); toast('Copied'); } catch(e){ toast('Copy failed, select the text instead'); } };
+$('#bNotif').onclick = async () => { beep();
+  if (NATIVE) { window.Android.requestNotifications(); return; }
+  if (!('Notification' in window)) return toast('No notifications in this browser; sound and vibration still work');
+  try { const p = await Notification.requestPermission(); toast(p === 'granted' ? 'Notifications on' : 'Notifications blocked'); } catch(e){ toast('Notifications unavailable'); } };
+$('#bTest').onclick = () => { if (!bins.length) return toast('Add a bin first');
+  const b = bins[Math.floor(Math.random() * bins.length)]; alerted[b.id] = false; $('#dSet').close('cancel');
+  onData(b.id, {fill: 95, dist: 3, online: true}); locate(bins.indexOf(b)); };
+$('#bTestOdor').onclick = () => { if (!bins.length) return toast('Add a bin first');
+  const b = bins[Math.floor(Math.random() * bins.length)]; odorAlerted[b.id] = false; $('#dSet').close('cancel');
+  const s = state[b.id] || {};
+  onData(b.id, {fill: s.fill != null && status(b.id).k !== 'off' ? s.fill : 30, gas: cfg.odor + 150, online: true}); locate(bins.indexOf(b));
+  if (NATIVE && window.Android.testOdor) window.Android.testOdor(b.id); };
+$('#bExport').onclick = async () => { try { await copyText(JSON.stringify({cfg, bins, calib})); toast('Layout copied'); } catch(e){ toast('Copy failed'); } };
+$('#bImport').onclick = () => { $('#pasteBox').value = ''; $('#dPaste').showModal(); };
+$('#dPaste').addEventListener('close', () => { if ($('#dPaste').returnValue !== 'ok') return;
+  try { const j = JSON.parse($('#pasteBox').value);
+    if (Array.isArray(j.bins)) bins = j.bins.filter(b => b && ID_RE.test(b.id) && isFinite(b.x) && isFinite(b.y))
+      .map(b => ({id: b.id, name: String(b.name || ''), x: +b.x, y: +b.y}));
+    if (j.calib && Array.isArray(j.calib.pts) && j.calib.pts.length >= 3) { const T = fit(j.calib.pts); if (T) { calib = {pts: j.calib.pts, T}; store.set('cba.calib', calib); } }
+    if (j.cfg) Object.assign(cfg, j.cfg);
+    saveBins(); store.set('cba.cfg', cfg); render(); connect(); toast('Layout loaded');
+  } catch(e){ toast('That text is not a valid layout'); } });
+
+setInterval(() => { render(); checkAlerts(); }, 30000);
+loadMap(mapSrc, render); connect();
+}
+</script>
+</body>
+</html>
