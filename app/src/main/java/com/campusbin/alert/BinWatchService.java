@@ -48,6 +48,7 @@ public class BinWatchService extends Service {
     private Handler handler;
     private MqttClient client;
     private final Set<String> alerted = new HashSet<>();
+    private final Set<String> odorAlerted = new HashSet<>();
     private String prefix = "";
 
     public static void start(Context c) {
@@ -71,6 +72,11 @@ public class BinWatchService extends Service {
         Notification n = serviceNotification("Connecting…");
         int type = Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
         ServiceCompat.startForeground(this, FG_ID, n, type);
+        String testId = intent == null ? null : intent.getStringExtra("testOdor");
+        if (testId != null) {                      // test notification only, keep the connection
+            notifyOdor(testId, prefs().getInt("odor", 400) + 150);
+            if (client != null) return START_STICKY;
+        }
         handler.removeCallbacksAndMessages(null);
         handler.post(this::connect);   // (re)connect with the latest settings
         return START_STICKY;
@@ -133,9 +139,23 @@ public class BinWatchService extends Service {
         String id = parts[0];
 
         double fill;
+        double gas = -1;
         try {
-            fill = payload.trim().startsWith("{") ? new JSONObject(payload).getDouble("fill") : Double.parseDouble(payload.trim());
+            if (payload.trim().startsWith("{")) {
+                JSONObject j = new JSONObject(payload);
+                fill = j.getDouble("fill");
+                gas = j.optDouble("gas", -1);
+            } else {
+                fill = Double.parseDouble(payload.trim());
+            }
         } catch (Exception e) { return; }
+
+        int odorLevel = prefs().getInt("odor", 400);
+        if (gas >= odorLevel) {
+            if (odorAlerted.add(id)) notifyOdor(id, (int) Math.round(gas));
+        } else if (gas >= 0 && odorAlerted.remove(id)) {
+            NotificationManagerCompat.from(this).cancel(("odor:" + id).hashCode());   // smell is gone
+        }
 
         int threshold = prefs().getInt("full", 80);
         if (fill >= threshold) {
@@ -170,6 +190,34 @@ public class BinWatchService extends Service {
         catch (SecurityException ignored) { }   // notification permission not granted
     }
 
+    void notifyOdor(String id, int gas) {
+        Intent open = new Intent(this, MainActivity.class)
+                .putExtra(EXTRA_BIN_ID, id)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent pi = PendingIntent.getActivity(this, ("odor:" + id).hashCode(), open,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification n = new NotificationCompat.Builder(this, CH_ALERT)
+                .setSmallIcon(R.drawable.ic_stat_bin)
+                .setContentTitle("Odor detected: " + binName(id))
+                .setContentText("Gas reading " + gas + ". Tap to see it on the map.")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build();
+        try { NotificationManagerCompat.from(this).notify(("odor:" + id).hashCode(), n); }
+        catch (SecurityException ignored) { }
+    }
+
+    /** Used by the app's "Test odor alert" button to show a real phone notification. */
+    static void testOdor(Context c, String id) {
+        Intent i = new Intent(c, BinWatchService.class).putExtra("testOdor", id);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i);
+        } catch (Exception ignored) { }
+    }
+
     private Notification serviceNotification(String text) {
         PendingIntent pi = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -191,8 +239,8 @@ public class BinWatchService extends Service {
     private void createChannels() {
         if (Build.VERSION.SDK_INT < 26) return;
         NotificationManager nm = getSystemService(NotificationManager.class);
-        NotificationChannel alerts = new NotificationChannel(CH_ALERT, "Full bin alerts", NotificationManager.IMPORTANCE_HIGH);
-        alerts.setDescription("Alerts when a trash bin is full");
+        NotificationChannel alerts = new NotificationChannel(CH_ALERT, "Bin alerts (full and odor)", NotificationManager.IMPORTANCE_HIGH);
+        alerts.setDescription("Alerts when a trash bin is full or smells");
         alerts.enableVibration(true);
         alerts.setVibrationPattern(new long[]{0, 400, 200, 400});
         nm.createNotificationChannel(alerts);

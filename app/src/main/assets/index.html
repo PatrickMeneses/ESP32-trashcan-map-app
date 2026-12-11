@@ -54,6 +54,10 @@ main{max-width:1240px;margin:0 auto;padding:12px max(3vw,10px) 40px;display:grid
 .mk .pin b{transform:rotate(45deg);color:#fff;font-size:11px}
 .mk .tag{position:absolute;top:44px;left:50%;transform:translateX(-50%);font-size:12px;background:rgba(0,0,0,.72);color:#fff;padding:1px 6px;border-radius:6px;white-space:nowrap}
 .mk.full .pin{animation:pulse 1s infinite}
+.mk .odor{position:absolute;top:-14px;left:50%;transform:translateX(-50%);font-size:11px;font-weight:700;background:#7c3aed;color:#fff;padding:0 6px;border-radius:6px;white-space:nowrap}
+.mk.smell:not(.full) .pin{animation:pulseO 1s infinite}
+@keyframes pulseO{0%,100%{box-shadow:0 0 0 0 rgba(124,58,237,.7)}50%{box-shadow:0 0 0 14px rgba(124,58,237,0)}}
+#alerts .row.od button{background:#7c3aed}
 .mk.hl .pin{outline:4px solid #facc15;outline-offset:3px}
 @keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(220,38,38,.7)}50%{box-shadow:0 0 0 14px rgba(220,38,38,0)}}
 
@@ -119,6 +123,8 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
   <input id="sPrefix" autocomplete="off">
   <label for="sFull">Alert when fill level reaches (%)</label>
   <input id="sFull" type="number" min="10" max="100">
+  <label for="sOdor">Odor alert when gas reading reaches (ESP8266: 0–1023, ESP32: 0–4095)</label>
+  <input id="sOdor" type="number" min="1" max="4095">
   <label for="sStale">Mark bin offline after no data for (minutes)</label>
   <input id="sStale" type="number" min="1" max="1440">
   <label for="sMap">Campus map image (changing it resets GPS calibration)</label>
@@ -130,7 +136,8 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
   <div class="acts">
     <button type="button" id="bCopy">Copy topic</button>
     <button type="button" id="bNotif">Enable notifications</button>
-    <button type="button" id="bTest">Test alert</button>
+    <button type="button" id="bTest">Test full alert</button>
+    <button type="button" id="bTestOdor">Test odor alert</button>
     <button type="button" id="bExport">Copy layout</button>
     <button type="button" id="bImport">Paste layout</button>
     <button value="cancel">Close</button>
@@ -178,7 +185,7 @@ const NATIVE = !!window.Android;
 const ID_RE = /^[A-Za-z0-9_\-]+$/;
 
 // ---------- settings (the topic prefix carries over from the previous app version) ----------
-const DEFAULT_CFG = { broker: 'wss://broker.hivemq.com:8884/mqtt', prefix: 'campusbins/' + Math.random().toString(36).slice(2, 8), full: 80, stale: 5 };
+const DEFAULT_CFG = { broker: 'wss://broker.hivemq.com:8884/mqtt', prefix: 'campusbins/' + Math.random().toString(36).slice(2, 8), full: 80, odor: 400, stale: 5 };
 let saved = store.get('cba.cfg', null);
 if (!saved && NATIVE) { try { saved = JSON.parse(window.Android.getConfig()); } catch(e){} }
 let cfg = Object.assign({}, DEFAULT_CFG, saved || {});
@@ -245,6 +252,7 @@ function status(id){
   if (s.fill >= cfg.full * 0.7) return {k:'warn', c:'var(--warn)', label:'Filling'};
   return {k:'ok', c:'var(--ok)', label:'OK'};
 }
+function odorOn(id){ const s = state[id]; return !!s && status(id).k !== 'off' && s.gas != null && s.gas >= cfg.odor; }
 function ago(ts){ if(!ts) return 'never'; const s = Math.round((Date.now()-ts)/1000); return s<60 ? s+'s ago' : s<3600 ? Math.round(s/60)+' min ago' : Math.round(s/3600)+' h ago'; }
 
 let markers = [];
@@ -254,7 +262,7 @@ function drawPins(){
     const st = status(b.id), s = state[b.id];
     const pct = s && st.k !== 'off' ? Math.round(s.fill) + '%' : '–';
     const icon = L.divIcon({className: 'bin-icon', iconSize: [34, 34], iconAnchor: [17, 41],
-      html: `<div class="mk ${st.k}" style="--c:${st.c}"><span class="pin"><b>${esc(pct)}</b></span><span class="tag">${esc(b.name || b.id)}</span></div>`});
+      html: `<div class="mk ${st.k}${odorOn(b.id) ? ' smell' : ''}" style="--c:${st.c}">${odorOn(b.id) ? '<span class="odor">Odor</span>' : ''}<span class="pin"><b>${esc(pct)}</b></span><span class="tag">${esc(b.name || b.id)}</span></div>`});
     const m = L.marker(toLL(b.x, b.y), {icon, draggable: editing, title: b.name || b.id}).addTo(pinLayer);
     m.on('click', () => editing ? openEdit(i) : openInfo(i));
     m.on('dragend', () => { const p = fromLL(m.getLatLng()); b.x = Math.round(p.x); b.y = Math.round(p.y); saveBins(); toast('Pin moved'); });
@@ -277,18 +285,21 @@ function render(){
     const f = st.k === 'off' ? 0 : Math.max(0, Math.min(100, s.fill || 0));
     const d = me ? ' · ' + fmtDist(distM(me, b)) + ' away' : '';
     return `<div class="bin" style="--c:${st.c}"><div><div class="nm">${esc(b.name || b.id)}</div>
-      <div class="meta">${esc(b.id)} · ${st.label}${st.k !== 'off' ? ' · ' + Math.round(f) + '%' : ''} · ${esc(ago(s.ts))}${esc(d)}</div></div>
+      <div class="meta">${esc(b.id)} · ${st.label}${st.k !== 'off' ? ' · ' + Math.round(f) + '%' : ''}${odorOn(b.id) ? ' · <b style="color:#7c3aed">Odor</b>' : ''} · ${esc(ago(s.ts))}${esc(d)}</div></div>
       <div class="acts"><button type="button" data-loc="${i}">Locate</button></div><div class="bar"><i style="width:${f}%"></i></div></div>`; }).join('')
     : '<div class="empty">No bins yet. Stand next to a bin and tap “+ Add bin here”, or tap “Edit map” and tap the map.</div>';
   const full = order.filter(o => o.st.k === 'full');
-  $('#summary').textContent = `${full.length} full · ${bins.length} total`;
+  const smelly = order.filter(o => odorOn(o.b.id));
+  $('#summary').textContent = `${full.length} full · ${smelly.length} odor · ${bins.length} total`;
   const al = $('#alerts');
-  al.classList.toggle('show', full.length > 0);
+  al.classList.toggle('show', full.length + smelly.length > 0);
   al.innerHTML = full.map(o => `<div class="row"><span><b>${esc(o.b.name || o.b.id)}</b> is full (${Math.round(state[o.b.id].fill)}%)${me ? ' · ' + esc(fmtDist(distM(me, o.b))) : ''}</span>
+    <button type="button" data-loc="${o.i}">Show on map</button></div>`).join('')
+    + smelly.map(o => `<div class="row od"><span><b>${esc(o.b.name || o.b.id)}</b>: odor detected (gas ${esc(Math.round(state[o.b.id].gas))})${me ? ' · ' + esc(fmtDist(distM(me, o.b))) : ''}</span>
     <button type="button" data-loc="${o.i}">Show on map</button></div>`).join('');
   $('#seenIds').innerHTML = Object.keys(state).filter(id => !bins.some(b => b.id === id)).map(id => `<option value="${esc(id)}">`).join('');
   $('#bCal').textContent = calib ? 'Recalibrate GPS' : 'Calibrate GPS';
-  document.title = full.length ? `(${full.length}) Campus Bin Alert` : 'Campus Bin Alert';
+  document.title = (full.length + smelly.length) ? `(${full.length + smelly.length}) Campus Bin Alert` : 'Campus Bin Alert';
   syncNative();
 }
 
@@ -369,6 +380,7 @@ function openInfo(i){
   $('#iTitle').textContent = b.name || b.id;
   $('#iBody').innerHTML = `<p>ID: <b>${esc(b.id)}</b> · Status: <b>${esc(st.label)}</b></p>
     <p>Fill level: <b>${s.fill != null ? esc(Math.round(s.fill)) + '%' : 'no data'}</b>${s.dist ? ' (' + esc(s.dist) + ' cm to trash)' : ''}</p>
+    <p>Gas reading: <b>${s.gas != null ? esc(Math.round(s.gas)) : 'no data'}</b>${odorOn(b.id) ? ' · <b style="color:#7c3aed">Odor detected</b>' : ''} (alert at ${esc(cfg.odor)})</p>
     <p>Last update: ${esc(ago(s.ts))}${me ? ' · ' + esc(fmtDist(distM(me, b))) + ' from you' : ''}</p>`;
   const dir = $('#iDir');
   if (calib) { const g = xyToGps(b.x, b.y); dir.hidden = false; dir.href = `https://www.google.com/maps/dir/?api=1&destination=${g.lat.toFixed(6)},${g.lng.toFixed(6)}&travelmode=walking`; }
@@ -404,7 +416,7 @@ $('#btnEdit').onclick = () => { if (cal) { cal = null; calUI(); } editing = !edi
 document.addEventListener('click', e => { const l = e.target.closest('[data-loc]'); if (l) locate(+l.dataset.loc); });
 
 // ---------- alerts ----------
-let actx = null;
+let actx = null, odorAlerted = {};
 function beep(){
   try { actx = actx || new (window.AudioContext || window.webkitAudioContext)();
     [0, .25, .5].forEach(t => { const o = actx.createOscillator(), g = actx.createGain();
@@ -425,6 +437,16 @@ function checkAlerts(){
       toast(`${b.name || b.id} is full`);
     }
     if (!full) alerted[b.id] = false;
+    const smell = odorOn(b.id);
+    if (smell && !odorAlerted[b.id]) {
+      odorAlerted[b.id] = true;
+      beep(); try { navigator.vibrate && navigator.vibrate([150, 100, 150, 100, 150]); } catch(e){}
+      try { if (!NATIVE && 'Notification' in window && Notification.permission === 'granted') {
+        const n = new Notification('Odor detected', {body: `${b.name || b.id}: gas reading ${Math.round(state[b.id].gas)}`, tag: 'odor-' + b.id});
+        n.onclick = () => { window.focus(); locate(i); }; } } catch(e){}
+      toast(`Odor detected at ${b.name || b.id}`);
+    }
+    if (!smell) odorAlerted[b.id] = false;
   });
 }
 function onData(id, data){
@@ -453,7 +475,8 @@ function connect(){
     if (!ID_RE.test(id || '')) return;
     if (kind === 'online') return onData(id, {online: txt === '1'});
     try { const j = JSON.parse(txt); const fill = Number(j.fill); if (!isFinite(fill)) return;
-      onData(id, {fill, dist: Number(j.distance_cm) || null, online: true});
+      const gas = Number(j.gas);
+      onData(id, {fill, dist: Number(j.distance_cm) || null, gas: isFinite(gas) ? gas : null, online: true});
     } catch(e){ const n = Number(txt); if (isFinite(n)) onData(id, {fill: n, online: true}); }
   });
 }
@@ -463,7 +486,7 @@ function syncNative(){
   if (!NATIVE) return;
   try {
     const u = new URL(cfg.broker.replace(/^wss?:/, 'https:'));
-    const j = JSON.stringify({host: u.hostname, port: 1883, prefix: cfg.prefix, full: cfg.full, enabled: cfg.bg !== false,
+    const j = JSON.stringify({host: u.hostname, port: 1883, prefix: cfg.prefix, full: cfg.full, odor: cfg.odor, enabled: cfg.bg !== false,
       names: Object.fromEntries(bins.map(b => [b.id, b.name || b.id]))});
     if (j !== lastNative) { lastNative = j; window.Android.configure(j); }
   } catch(e){}
@@ -473,13 +496,14 @@ window.locateById = id => { const i = bins.findIndex(b => b.id === id); if (i >=
 
 // ---------- settings dialog ----------
 const snippet = () => `const char* TOPIC = "${cfg.prefix}/bins/BIN01/status";`;
-$('#btnSet').onclick = () => { $('#sBroker').value = cfg.broker; $('#sPrefix').value = cfg.prefix; $('#sFull').value = cfg.full; $('#sStale').value = cfg.stale;
+$('#btnSet').onclick = () => { $('#sBroker').value = cfg.broker; $('#sPrefix').value = cfg.prefix; $('#sFull').value = cfg.full; $('#sOdor').value = cfg.odor; $('#sStale').value = cfg.stale;
   $('#bgWrap').hidden = !NATIVE; $('#sBg').checked = cfg.bg !== false; $('#snip').textContent = snippet(); $('#dSet').showModal(); };
 $('#dSet').addEventListener('close', () => {
   if ($('#dSet').returnValue !== 'ok') return;
   cfg.broker = $('#sBroker').value.trim() || DEFAULT_CFG.broker;
   cfg.prefix = $('#sPrefix').value.trim().replace(/\/+$/, '') || DEFAULT_CFG.prefix;
   cfg.full = Math.min(100, Math.max(10, +$('#sFull').value || 80));
+  cfg.odor = Math.min(4095, Math.max(1, +$('#sOdor').value || 400));
   cfg.stale = Math.max(1, +$('#sStale').value || 5);
   if (NATIVE) cfg.bg = $('#sBg').checked;
   store.set('cba.cfg', cfg); render(); connect();
@@ -502,6 +526,11 @@ $('#bNotif').onclick = async () => { beep();
 $('#bTest').onclick = () => { if (!bins.length) return toast('Add a bin first');
   const b = bins[Math.floor(Math.random() * bins.length)]; alerted[b.id] = false; $('#dSet').close('cancel');
   onData(b.id, {fill: 95, dist: 3, online: true}); locate(bins.indexOf(b)); };
+$('#bTestOdor').onclick = () => { if (!bins.length) return toast('Add a bin first');
+  const b = bins[Math.floor(Math.random() * bins.length)]; odorAlerted[b.id] = false; $('#dSet').close('cancel');
+  const s = state[b.id] || {};
+  onData(b.id, {fill: s.fill != null && status(b.id).k !== 'off' ? s.fill : 30, gas: cfg.odor + 150, online: true}); locate(bins.indexOf(b));
+  if (NATIVE && window.Android.testOdor) window.Android.testOdor(b.id); };
 $('#bExport').onclick = async () => { try { await copyText(JSON.stringify({cfg, bins, calib})); toast('Layout copied'); } catch(e){ toast('Copy failed'); } };
 $('#bImport').onclick = () => { $('#pasteBox').value = ''; $('#dPaste').showModal(); };
 $('#dPaste').addEventListener('close', () => { if ($('#dPaste').returnValue !== 'ok') return;

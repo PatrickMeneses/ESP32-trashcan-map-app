@@ -47,6 +47,13 @@ even when the app is closed (a background service keeps listening).
 
 GPS on phones is accurate to about 3–10 m outdoors and worse indoors, so a pin may need a small drag.
 
+## Odor alerts
+Each bin sends its gas sensor reading (`gas`). When it reaches the odor level set in Settings
+(default 400; ESP8266 reads 0–1023, ESP32 reads 0–4095), the bin's pin gets a purple **Odor** badge
+and you get an "Odor detected" notification, even with the app closed.
+Use **Settings > Test odor alert** to try it without a real smell. To pick a good level, open a bin's
+details to see its live gas reading in clean air, then set the alert somewhat above that.
+
 ## Wiring
 
 | Header | NodeMCU pin | Part | Notes |

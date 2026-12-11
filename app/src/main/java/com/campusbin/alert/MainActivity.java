@@ -202,6 +202,7 @@ public class MainActivity extends Activity {
                 e.putInt("port", j.optInt("port", 1883));
                 e.putString("prefix", j.optString("prefix", ""));
                 e.putInt("full", j.optInt("full", 80));
+                e.putInt("odor", j.optInt("odor", 400));
                 e.putBoolean("enabled", j.optBoolean("enabled", true));
                 JSONObject names = j.optJSONObject("names");
                 e.putString("names", names == null ? "{}" : names.toString());
@@ -221,6 +222,11 @@ public class MainActivity extends Activity {
                 j.put("full", p.getInt("full", 80));
                 return j.toString();
             } catch (Exception e) { return "{}"; }
+        }
+
+        @JavascriptInterface
+        public void testOdor(String binId) {
+            BinWatchService.testOdor(MainActivity.this, binId);
         }
 
         @JavascriptInterface
